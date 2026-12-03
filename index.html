@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VYRO AI Studio</title>
+<style>
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #090d18;
+  color: white;
+  text-align: center;
+}
+header {
+  padding: 25px;
+  background: #121a2b;
+  font-size: 28px;
+  font-weight: bold;
+}
+main { padding: 35px 15px; }
+.panel {
+  max-width: 600px;
+  margin: auto;
+  padding: 25px;
+  background: #151e31;
+  border-radius: 15px;
+}
+button {
+  padding: 13px 22px;
+  margin: 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #754cff;
+  color: white;
+  font-size: 16px;
+}
+input { margin: 15px; max-width: 90%; }
+</style>
+</head>
+<body>
+<header>VYRO AI STUDIO</header>
+<main>
+<div class="panel">
+<h1>AI Video Editor</h1>
+<p>Create your videos with VYRO AI Studio</p>
+<input type="file" id="video" accept="video/*">
+<br>
+<video id="preview" controls style="width:100%;display:none"></video>
+<br>
+<button onclick="document.getElementById('video').click()">Upload Video</button>
+</div>
+</main>
+<script>
+document.getElementById('video').onchange = function() {
+ const file = this.files[0];
+ if(file) {
+  const player = document.getElementById('preview');
+  player.src = URL.createObjectURL(file);
+  player.style.display = 'block';
+ }
+};
+</script>
+</body>
+</html>
