@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VYRO AI Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#090d19;--panel:#141c30;--line:#2a3552;--muted:#9eabc6;--violet:#8c6bff}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 80% 0,#25184b 0,transparent 32%),var(--bg);color:#f5f6ff;font:15px system-ui,Arial}
+main{max-width:1080px;margin:auto;padding:22px 16px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.brand{font-weight:900;letter-spacing:1.4px;font-size:20px}.brand span{color:#a995ff}.pill{border:1px solid #53418c;border-radius:99px;padding:7px 12px;color:#cbbdff;font-size:12px}
+.hero{padding:48px 0 30px}.hero h1{font-size:clamp(34px,7vw,58px);line-height:1.02;margin:0 0 12px}.hero p{color:var(--muted);max-width:620px;line-height:1.6}
+.panel{background:linear-gradient(145deg,#171f35,#101728);border:1px solid var(--line);border-radius:20px;padding:18px;margin:14px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}
+label{display:block;font-weight:650;margin-bottom:8px}.drop{display:block;text-align:center;border:2px dashed #59668c;border-radius:16px;padding:30px 15px;cursor:pointer;background:#0d1425}
+input[type=file]{display:none}video{width:100%;max-height:480px;background:#05070c;border-radius:12px;margin-top:14px}
+select,button{font:inherit;border-radius:12px;padding:12px;border:1px solid #384564;background:#0d1425;color:#fff;width:100%}
+button{border:0;background:linear-gradient(100deg,#7456ed,#a05bff);font-weight:800;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}.muted{color:var(--muted);font-size:13px}.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+.actions button{width:auto;min-width:180px}.status{margin-top:12px;color:#c9d3f1;min-height:24px}.note{background:#292316;border-left:3px solid #e7b54c;padding:12px;border-radius:9px;color:#f5dfae;line-height:1.5}
+footer{color:var(--muted);font-size:12px;text-align:center;padding:25px}
+</style>
+</head>
+<body><main>
+<div class="top"><div class="brand">VYRO <span>AI STUDIO</span></div><div class="pill">ANDROID + PC • WEB APP</div></div>
+<section class="hero"><h1>Edit smarter.<br><span style="color:#a995ff">Enhance further.</span></h1><p>One workspace for video cleanup, quality improvement and social-ready exports. Upload a video to preview adjustments and prepare your export.</p></section>
+<section class="panel">
+<label class="drop" for="file">＋ Choose a video from your phone or computer<br><span class="muted">MP4, MOV, WebM • Up to 500 MB (server configuration)</span></label>
+<input id="file" type="file" accept="video/*"><video id="preview" controls playsinline></video><p class="muted" id="fileinfo">No video selected.</p>
+</section>
+<section class="panel"><h2>Export setup</h2><div class="grid">
+<div><label for="platform">Destination</label><select id="platform"><option value="reels">TikTok / Instagram Reels — 9:16</option><option value="youtube">YouTube — source ratio</option><option value="square">Instagram square — 1:1</option></select></div>
+<div><label for="resolution">Target resolution</label><select id="resolution"><option>1080p</option><option>4K (requires compatible AI model)</option><option>Keep original</option></select></div>
+<div><label for="look">Enhancement</label><select id="look"><option value="balanced">Balanced cleanup</option><option value="denoise">Noise reduction</option><option value="sharpen">Sharpen / deblur</option><option value="color">Color correction</option></select></div>
+</div><div class="actions"><button id="enhance" disabled>Start AI enhancement</button></div><div class="status" id="status">Choose a video to get started.</div></section>
+<section class="panel"><h2>Before going live</h2><p class="note">This is a deployable starter scaffold, not a live AI service yet. Real AI enhancement needs a configured model/provider, private video storage, and hosting. Watermark removal should only be used on videos you own or have permission to edit.</p><p class="muted">TikTok, Instagram and YouTube re-encode uploads. Exporting with suitable resolution, frame rate and bitrate can help, but no tool can guarantee zero platform compression.</p></section>
+<footer>VYRO AI Studio • Video tools for creators</footer>
+</main>
+<script>
+const file=document.querySelector('#file'),preview=document.querySelector('#preview'),info=document.querySelector('#fileinfo'),btn=document.querySelector('#enhance'),status=document.querySelector('#status');let currentUrl;
+file.addEventListener('change',()=>{const f=file.files?.[0];if(!f)return;if(currentUrl)URL.revokeObjectURL(currentUrl);currentUrl=URL.createObjectURL(f);preview.src=currentUrl;info.textContent=`${f.name} • ${(f.size/1048576).toFixed(1)} MB`;btn.disabled=false;status.textContent='Video ready. Choose your export settings.';});
+btn.addEventListener('click',async()=>{const f=file.files?.[0];if(!f)return;const data=new FormData();data.append('video',f);data.append('platform',document.querySelector('#platform').value);data.append('resolution',document.querySelector('#resolution').value);data.append('enhancement',document.querySelector('#look').value);btn.disabled=true;status.textContent='Uploading video securely to your configured server…';try{const r=await fetch('/api/enhance',{method:'POST',body:data});const result=await r.json();status.textContent=result.error||'Request finished.';}catch(e){status.textContent='Could not reach the server. Run this app on its Node server, not by opening the HTML file directly.';}finally{btn.disabled=false;}});
+</script></body></html>
