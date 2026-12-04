@@ -1,5 +1,4 @@
 
-
 import { NextResponse } from "next/server";
 import {
   createHash,
@@ -39,7 +38,8 @@ function verify(token: string) {
       typeof data.expires === "number" &&
       data.expires > Date.now() &&
       typeof data.sessionId === "string" &&
-      /^[0-9a-f-]{36}$/i.test(data.sessionId)
+      /^[0-9a-f-]{36}$/i.test(data.sessionId) &&
+      [5, 7, 10, 15].includes(data.dailyLimit)
     );
   } catch {
     return false;
@@ -82,7 +82,7 @@ export async function POST(req: Request) {
 
     const { data, error } = await db
       .from("license_keys")
-      .select("id, expires_at, used_at")
+      .select("id, expires_at, used_at, duration_days")
       .eq("key_hash", keyHash)
       .maybeSingle();
 
@@ -99,11 +99,27 @@ export async function POST(req: Request) {
       );
     }
 
+    const limits: Record<number, number> = {
+      7: 5,
+      15: 7,
+      25: 10,
+      30: 15,
+    };
+
+    const dailyLimit = limits[data.duration_days];
+
+    if (!dailyLimit) {
+      return NextResponse.json(
+        { error: "This access plan is not supported." },
+        { status: 400 }
+      );
+    }
+
     const expires = new Date(data.expires_at).getTime();
     const sessionId = randomUUID();
 
     const payload = Buffer.from(
-      JSON.stringify({ expires, sessionId })
+      JSON.stringify({ expires, sessionId, dailyLimit })
     ).toString("base64url");
 
     const token = `${payload}.${sign(payload)}`;
@@ -125,7 +141,10 @@ export async function POST(req: Request) {
       );
     }
 
-    const response = NextResponse.json({ success: true });
+    const response = NextResponse.json({
+      success: true,
+      dailyLimit,
+    });
 
     response.cookies.set("vyro_access", token, {
       httpOnly: true,
