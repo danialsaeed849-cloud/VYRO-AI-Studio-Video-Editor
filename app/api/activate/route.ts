@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { adminDb } from "@/lib/supabase";
@@ -5,7 +6,10 @@ import { adminDb } from "@/lib/supabase";
 function sign(payload: string) {
   const secret = process.env.ADMIN_SESSION_SECRET;
   if (!secret) throw new Error("Session secret is missing.");
-  return createHmac("sha256", secret).update(payload).digest("base64url");
+
+  return createHmac("sha256", secret)
+    .update(payload)
+    .digest("base64url");
 }
 
 function verify(token: string) {
@@ -17,10 +21,16 @@ function verify(token: string) {
     const a = Buffer.from(signature);
     const b = Buffer.from(expected);
 
-    if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      return false;
+    }
 
-    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
-    return data.expires > Date.now();
+    const data = JSON.parse(
+      Buffer.from(payload, "base64url").toString()
+    );
+
+    return typeof data.expires === "number" &&
+      data.expires > Date.now();
   } catch {
     return false;
   }
@@ -29,15 +39,22 @@ function verify(token: string) {
 export async function GET(req: Request) {
   const token = req.headers
     .get("cookie")
-    ?.split("; ")
+    ?.split(";")
+    .map((item) => item.trim())
     .find((item) => item.startsWith("vyro_access="))
-    ?.split("=")[1];
+    ?.slice("vyro_access=".length);
 
-  return NextResponse.json({ active: token ? verify(token) : false });
+  return NextResponse.json({
+    active: token ? verify(token) : false,
+  });
 }
 
 export async function POST(req: Request) {
   try {
+    if (!process.env.ADMIN_SESSION_SECRET) {
+      throw new Error("Session secret is missing.");
+    }
+
     const { key } = await req.json();
 
     if (typeof key !== "string" || !key.trim()) {
@@ -48,7 +65,9 @@ export async function POST(req: Request) {
     }
 
     const db = adminDb();
-    const keyHash = createHash("sha256").update(key.trim()).digest("hex");
+    const keyHash = createHash("sha256")
+      .update(key.trim())
+      .digest("hex");
 
     const { data, error } = await db
       .from("license_keys")
@@ -58,12 +77,23 @@ export async function POST(req: Request) {
 
     if (error) throw error;
 
-    if (!data || data.used_at || new Date(data.expires_at) <= new Date()) {
+    if (
+      !data ||
+      data.used_at ||
+      new Date(data.expires_at) <= new Date()
+    ) {
       return NextResponse.json(
         { error: "Invalid, expired, or already used key." },
         { status: 401 }
       );
     }
+
+    const expires = new Date(data.expires_at).getTime();
+    const payload = Buffer.from(
+      JSON.stringify({ expires })
+    ).toString("base64url");
+
+    const token = `${payload}.${sign(payload)}`;
 
     const { data: updated, error: updateError } = await db
       .from("license_keys")
@@ -82,11 +112,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const expires = new Date(data.expires_at).getTime();
-    const payload = Buffer.from(JSON.stringify({ expires })).toString("base64url");
-    const token = `${payload}.${sign(payload)}`;
-
     const response = NextResponse.json({ success: true });
+
     response.cookies.set("vyro_access", token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
