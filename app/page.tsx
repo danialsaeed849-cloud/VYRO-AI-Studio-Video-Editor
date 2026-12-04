@@ -21,14 +21,6 @@ useEffect(() => {
     .then((r) => r.json())
     .then((data) => setUnlocked(Boolean(data.active)))
     .catch(() => {});
-}, []);
-  useEffect(() => {
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setPreview(url);
-      return () => URL.revokeObjectURL(url);
-    }
-  }, [file]);
 
   async function activate() {
     setStatus("Checking key…");
