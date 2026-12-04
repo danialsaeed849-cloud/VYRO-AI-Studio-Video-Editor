@@ -1,19 +1,9 @@
 
-  
-import { NextResponse } from "next/server";
+  import { NextResponse } from "next/server";
 import { adminDb } from "@/lib/supabase";
 import { isAdmin } from "@/lib/auth";
 
-export async function GET(req: Request) {
-  const token = req.headers.get("authorization")?.replace(/^Bearer /, "");
-
-  if (!isAdmin(token)) {
-    return NextResponse.json(
-      { error: "Unauthorized." },
-      { status: 401 }
-    );
-  }
-
+export async function GET() {
   try {
     const { data, error } = await adminDb()
       .from("app_settings")
@@ -33,7 +23,7 @@ export async function GET(req: Request) {
         whatsapp_url: "",
         popup_enabled: false,
         popup_title: "Need help?",
-        popup_message: "Contact our support team on WhatsApp.",
+        popup_message: "Chat with us on WhatsApp.",
         popup_delay: 4,
       },
     });
