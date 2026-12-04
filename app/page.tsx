@@ -64,3 +64,9 @@ function WhatsAppPopup({ settings }: { settings: Settings }) {
   if (!visible) return null;
   return <div className="waPopup"><button className="close" onClick={()=>setVisible(false)} aria-label="Close">×</button><div className="waTitle">{settings.popup_title || "Need help?"}</div><p>{settings.popup_message || "Chat with us on WhatsApp."}</p><a href={settings.whatsapp_url} target="_blank" rel="noreferrer">☏ &nbsp; Chat on WhatsApp</a></div>;
 }
+useEffect(() => {
+  fetch("/api/activate")
+    .then((r) => r.json())
+    .then((data) => setUnlocked(Boolean(data.active)))
+    .catch(() => {});
+}, []);
