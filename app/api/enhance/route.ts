@@ -1,9 +1,7 @@
 
+
 import { NextResponse } from "next/server";
-import {
-  createHmac,
-  timingSafeEqual,
-} from "crypto";
+import { createHmac, timingSafeEqual } from "crypto";
 import { adminDb } from "@/lib/supabase";
 
 export const runtime = "nodejs";
@@ -34,10 +32,16 @@ function getSession(token?: string) {
     if (
       typeof data.expires !== "number" ||
       data.expires <= Date.now() ||
-      typeof data.sessionId !== "string"
-    ) return null;
+      typeof data.sessionId !== "string" ||
+      ![5, 7, 10, 15].includes(data.dailyLimit)
+    ) {
+      return null;
+    }
 
-    return data.sessionId as string;
+    return {
+      sessionId: data.sessionId as string,
+      dailyLimit: data.dailyLimit as number,
+    };
   } catch {
     return null;
   }
@@ -46,20 +50,22 @@ function getSession(token?: string) {
 export async function POST(req: Request) {
   try {
     const cookie = req.headers.get("cookie") || "";
-    const token = cookie.split(";")
+    const token = cookie
+      .split(";")
       .map((item) => item.trim())
       .find((item) => item.startsWith("vyro_access="))
       ?.slice("vyro_access=".length);
 
-    const sessionId = getSession(token);
+    const session = getSession(token);
 
-    if (!sessionId) {
+    if (!session) {
       return NextResponse.json(
-        { error: "Please activate your access key." },
+        { error: "Please activate your access key again." },
         { status: 401 }
       );
     }
 
+    const { sessionId, dailyLimit } = session;
     const apiToken = process.env.REPLICATE_API_TOKEN;
 
     if (!apiToken) {
@@ -102,6 +108,54 @@ export async function POST(req: Request) {
     if (job.prediction_id) {
       return NextResponse.json(
         { error: "Enhancement has already been started for this video." },
+        { status: 409 }
+      );
+    }
+
+    // Daily quota uses Pakistan local calendar day.
+    const now = new Date();
+    const pakistanTime = new Date(
+      now.toLocaleString("en-US", { timeZone: "Asia/Karachi" })
+    );
+    pakistanTime.setHours(0, 0, 0, 0);
+
+    const dayStart = new Date(
+      pakistanTime.getTime() -
+      (5 * 60 * 60 * 1000)
+    ).toISOString();
+
+    const { count, error: countError } = await db
+      .from("enhancement_jobs")
+      .select("id", { count: "exact", head: true })
+      .eq("session_id", sessionId)
+      .not("prediction_id", "is", null)
+      .gte("created_at", dayStart);
+
+    if (countError) throw countError;
+
+    if ((count || 0) >= dailyLimit) {
+      return NextResponse.json(
+        {
+          error: `Daily limit reached. Your limit is ${dailyLimit} videos per day.`
+        },
+        { status: 429 }
+      );
+    }
+
+    // Only one active video per session.
+    const { data: activeJobs, error: activeError } = await db
+      .from("enhancement_jobs")
+      .select("id")
+      .eq("session_id", sessionId)
+      .in("status", ["starting", "processing", "queued", "in_progress"])
+      .not("prediction_id", "is", null)
+      .limit(1);
+
+    if (activeError) throw activeError;
+
+    if (activeJobs && activeJobs.length > 0) {
+      return NextResponse.json(
+        { error: "Please wait until your current video is finished." },
         { status: 409 }
       );
     }
