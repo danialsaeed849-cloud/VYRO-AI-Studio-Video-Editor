@@ -1,6 +1,12 @@
 
+
 import { NextResponse } from "next/server";
-import { createHash, createHmac, timingSafeEqual } from "crypto";
+import {
+  createHash,
+  createHmac,
+  timingSafeEqual,
+  randomUUID,
+} from "crypto";
 import { adminDb } from "@/lib/supabase";
 
 function sign(payload: string) {
@@ -29,8 +35,12 @@ function verify(token: string) {
       Buffer.from(payload, "base64url").toString()
     );
 
-    return typeof data.expires === "number" &&
-      data.expires > Date.now();
+    return (
+      typeof data.expires === "number" &&
+      data.expires > Date.now() &&
+      typeof data.sessionId === "string" &&
+      /^[0-9a-f-]{36}$/i.test(data.sessionId)
+    );
   } catch {
     return false;
   }
@@ -65,6 +75,7 @@ export async function POST(req: Request) {
     }
 
     const db = adminDb();
+
     const keyHash = createHash("sha256")
       .update(key.trim())
       .digest("hex");
@@ -89,8 +100,10 @@ export async function POST(req: Request) {
     }
 
     const expires = new Date(data.expires_at).getTime();
+    const sessionId = randomUUID();
+
     const payload = Buffer.from(
-      JSON.stringify({ expires })
+      JSON.stringify({ expires, sessionId })
     ).toString("base64url");
 
     const token = `${payload}.${sign(payload)}`;
