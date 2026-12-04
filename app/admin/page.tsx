@@ -1,5 +1,3 @@
-
-
 "use client";
 
 import { useState } from "react";
@@ -33,15 +31,15 @@ export default function Admin() {
   async function loadSettings(adminToken: string) {
     try {
       const r = await fetch("/api/admin/settings", {
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-        },
+        headers: { Authorization: `Bearer ${adminToken}` },
       });
 
       const d = await r.json();
 
       if (!r.ok) {
-        setMessage(d.error || "Could not load settings.");
+        setMessage(
+          `Settings error: ${d.details || d.error || "Unknown error"}`
+        );
         return;
       }
 
@@ -49,7 +47,7 @@ export default function Admin() {
         setSettings({ ...defaults, ...d.settings });
       }
     } catch {
-      setMessage("Could not load saved settings.");
+      setMessage("Could not connect to settings API.");
     }
   }
 
@@ -85,6 +83,7 @@ export default function Admin() {
   async function createKey() {
     setBusy(true);
     setMessage("Generating key...");
+    setGenerated("");
 
     try {
       const r = await fetch("/api/admin/keys", {
@@ -99,14 +98,16 @@ export default function Admin() {
       const d = await r.json();
 
       if (!r.ok) {
-        setMessage(d.error || "Key generation failed.");
+        setMessage(
+          `Key error: ${d.details || d.error || "Unknown server error"}`
+        );
         return;
       }
 
       setGenerated(d.key || "");
       setMessage("Access key generated successfully.");
     } catch {
-      setMessage("Could not generate key.");
+      setMessage("Could not connect to key generation API.");
     } finally {
       setBusy(false);
     }
@@ -129,13 +130,15 @@ export default function Admin() {
       const d = await r.json();
 
       if (!r.ok) {
-        setMessage(d.error || "Settings could not be saved.");
+        setMessage(
+          `Settings error: ${d.details || d.error || "Unknown error"}`
+        );
         return;
       }
 
       setMessage("WhatsApp settings saved successfully.");
     } catch {
-      setMessage("Could not save settings.");
+      setMessage("Could not connect to settings API.");
     } finally {
       setBusy(false);
     }
@@ -197,7 +200,7 @@ export default function Admin() {
             </label>
 
             <button onClick={createKey} disabled={busy}>
-              Generate key
+              {busy ? "Please wait..." : "Generate key"}
             </button>
 
             {generated && (
@@ -290,7 +293,7 @@ export default function Admin() {
             </label>
 
             <button onClick={saveSettings} disabled={busy}>
-              {busy ? "Please wait..." : "Save settings"}
+              Save settings
             </button>
           </section>
         </div>
