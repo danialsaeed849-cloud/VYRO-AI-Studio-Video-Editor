@@ -1,5 +1,4 @@
 
-
 import { NextResponse } from "next/server";
 import {
   createHmac,
@@ -86,7 +85,7 @@ export async function POST(req: Request) {
 
     const { data: job, error: jobError } = await db
       .from("enhancement_jobs")
-      .select("id")
+      .select("id, output_path")
       .eq("prediction_id", id)
       .eq("session_id", sessionId)
       .maybeSingle();
@@ -95,15 +94,33 @@ export async function POST(req: Request) {
 
     if (!job) {
       return NextResponse.json(
-        { error: "This video does not belong to your session." },
+        { error: "Video not found for this session." },
         { status: 403 }
       );
+    }
+
+    // If already saved, return a fresh private download link.
+    if (job.output_path) {
+      const { data: saved, error: savedError } = await db
+        .storage
+        .from("vyro-videos")
+        .createSignedUrl(job.output_path, 3600);
+
+      if (savedError || !saved?.signedUrl) {
+        throw new Error("Could not create download link.");
+      }
+
+      return NextResponse.json({
+        id,
+        status: "succeeded",
+        output: saved.signedUrl,
+        error: null,
+      });
     }
 
     const response = await fetch(
       `https://api.replicate.com/v1/predictions/${encodeURIComponent(id)}`,
       {
-        method: "GET",
         headers: {
           Authorization: `Bearer ${apiToken}`,
         },
@@ -115,33 +132,116 @@ export async function POST(req: Request) {
 
     if (!response.ok) {
       return NextResponse.json(
-        { error: result.detail || "Could not check processing status." },
+        { error: "Could not check AI processing status." },
         { status: response.status }
       );
     }
 
     const status = result.status || "processing";
 
-    const { error: updateError } = await db
+    if (status !== "succeeded") {
+      const { error: updateError } = await db
+        .from("enhancement_jobs")
+        .update({
+          status,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", job.id)
+        .eq("session_id", sessionId);
+
+      if (updateError) throw updateError;
+
+      return NextResponse.json({
+        id,
+        status,
+        output: null,
+        error: result.error ?? null,
+      });
+    }
+
+    const outputUrl = Array.isArray(result.output)
+      ? result.output[0]
+      : result.output;
+
+    if (typeof outputUrl !== "string") {
+      throw new Error("AI output link is missing.");
+    }
+
+    const parsedUrl = new URL(outputUrl);
+
+    if (
+      parsedUrl.protocol !== "https:" ||
+      !parsedUrl.hostname.endsWith(".replicate.delivery")
+    ) {
+      throw new Error("Invalid AI output URL.");
+    }
+
+    const videoResponse = await fetch(outputUrl, {
+      cache: "no-store",
+    });
+
+    if (!videoResponse.ok) {
+      throw new Error("Could not download enhanced video.");
+    }
+
+    const contentLength = Number(
+      videoResponse.headers.get("content-length") || 0
+    );
+
+    if (contentLength > 250 * 1024 * 1024) {
+      throw new Error("Enhanced video is larger than 250 MB.");
+    }
+
+    const videoBuffer = new Uint8Array(
+      await videoResponse.arrayBuffer()
+    );
+
+    if (videoBuffer.byteLength > 250 * 1024 * 1024) {
+      throw new Error("Enhanced video is larger than 250 MB.");
+    }
+
+    const outputPath = `${sessionId}/${job.id}.mp4`;
+
+    const { error: uploadError } = await db
+      .storage
+      .from("vyro-videos")
+      .upload(outputPath, videoBuffer, {
+        contentType: "video/mp4",
+        upsert: true,
+      });
+
+    if (uploadError) throw uploadError;
+
+    const { error: saveError } = await db
       .from("enhancement_jobs")
       .update({
-        status,
+        status: "succeeded",
+        output_path: outputPath,
         updated_at: new Date().toISOString(),
       })
       .eq("id", job.id)
       .eq("session_id", sessionId);
 
-    if (updateError) throw updateError;
+    if (saveError) throw saveError;
+
+    const { data: download, error: downloadError } = await db
+      .storage
+      .from("vyro-videos")
+      .createSignedUrl(outputPath, 3600);
+
+    if (downloadError || !download?.signedUrl) {
+      throw new Error("Could not create video download link.");
+    }
 
     return NextResponse.json({
-      id: result.id,
-      status,
-      output: result.output ?? null,
-      error: result.error ?? null,
+      id,
+      status: "succeeded",
+      output: download.signedUrl,
+      error: null,
     });
   } catch {
     return NextResponse.json(
-      { error: "Could not check video status." },
+      { error: "Could not save or retrieve enhanced video." },
       { status: 500 }
     );
   }
