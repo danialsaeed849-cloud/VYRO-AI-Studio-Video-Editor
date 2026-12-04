@@ -1,4 +1,5 @@
 
+
 "use client";
 
 import { useState } from "react";
@@ -29,14 +30,26 @@ export default function Admin() {
   const [settings, setSettings] = useState<Settings>(defaults);
   const [busy, setBusy] = useState(false);
 
-  async function loadSettings() {
-    const r = await fetch("/api/admin/settings");
-    const d = await r.json();
+  async function loadSettings(adminToken: string) {
+    try {
+      const r = await fetch("/api/admin/settings", {
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+        },
+      });
 
-    if (r.ok && d.settings) {
-      setSettings({ ...defaults, ...d.settings });
-    } else if (!r.ok) {
-      setMessage(d.error || "Could not load settings.");
+      const d = await r.json();
+
+      if (!r.ok) {
+        setMessage(d.error || "Could not load settings.");
+        return;
+      }
+
+      if (d.settings) {
+        setSettings({ ...defaults, ...d.settings });
+      }
+    } catch {
+      setMessage("Could not load saved settings.");
     }
   }
 
@@ -60,10 +73,10 @@ export default function Admin() {
       }
 
       setToken(d.token);
-      await loadSettings();
-      setMessage("Login successful. Saved settings loaded.");
+      await loadSettings(d.token);
+      setMessage("Admin login successful.");
     } catch {
-      setMessage("Login or settings request failed.");
+      setMessage("Login request failed.");
     } finally {
       setBusy(false);
     }
