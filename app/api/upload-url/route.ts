@@ -113,6 +113,7 @@ export async function POST(req: Request) {
         .storage
         .from("vyro-videos")
         .remove([path]);
+
       throw jobError;
     }
 
@@ -120,9 +121,20 @@ export async function POST(req: Request) {
       path,
       token: data.token,
     });
-  } catch {
+
+  } catch (error) {
+    console.error("VYRO UPLOAD PREP ERROR:", error);
+
+    const details =
+      error instanceof Error
+        ? error.message
+        : String(error);
+
     return NextResponse.json(
-      { error: "Could not prepare video upload." },
+      {
+        error: "Could not prepare video upload.",
+        details,
+      },
       { status: 500 }
     );
   }
