@@ -1,6 +1,40 @@
 import { NextResponse } from "next/server";
-import { createHash } from "crypto";
+import { createHash, createHmac, timingSafeEqual } from "crypto";
 import { adminDb } from "@/lib/supabase";
+
+function sign(payload: string) {
+  const secret = process.env.ADMIN_SESSION_SECRET;
+  if (!secret) throw new Error("Session secret is missing.");
+  return createHmac("sha256", secret).update(payload).digest("base64url");
+}
+
+function verify(token: string) {
+  try {
+    const [payload, signature] = token.split(".");
+    if (!payload || !signature) return false;
+
+    const expected = sign(payload);
+    const a = Buffer.from(signature);
+    const b = Buffer.from(expected);
+
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+
+    const data = JSON.parse(Buffer.from(payload, "base64url").toString());
+    return data.expires > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export async function GET(req: Request) {
+  const token = req.headers
+    .get("cookie")
+    ?.split("; ")
+    .find((item) => item.startsWith("vyro_access="))
+    ?.split("=")[1];
+
+  return NextResponse.json({ active: token ? verify(token) : false });
+}
 
 export async function POST(req: Request) {
   try {
@@ -14,9 +48,7 @@ export async function POST(req: Request) {
     }
 
     const db = adminDb();
-    const keyHash = createHash("sha256")
-      .update(key.trim())
-      .digest("hex");
+    const keyHash = createHash("sha256").update(key.trim()).digest("hex");
 
     const { data, error } = await db
       .from("license_keys")
@@ -50,7 +82,20 @@ export async function POST(req: Request) {
       );
     }
 
-    return NextResponse.json({ success: true });
+    const expires = new Date(data.expires_at).getTime();
+    const payload = Buffer.from(JSON.stringify({ expires })).toString("base64url");
+    const token = `${payload}.${sign(payload)}`;
+
+    const response = NextResponse.json({ success: true });
+    response.cookies.set("vyro_access", token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/",
+      expires: new Date(expires),
+    });
+
+    return response;
   } catch {
     return NextResponse.json(
       { error: "Activation failed. Please try again." },
