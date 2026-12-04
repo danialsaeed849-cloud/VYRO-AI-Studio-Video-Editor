@@ -1,15 +1,19 @@
 
 import { NextResponse } from "next/server";
-import { createHmac, timingSafeEqual, randomUUID } from "crypto";
+import {
+  createHmac,
+  timingSafeEqual,
+  randomUUID,
+} from "crypto";
 import { adminDb } from "@/lib/supabase";
 
-function verifyAccess(token?: string) {
+function getSession(token?: string) {
   try {
     const secret = process.env.ADMIN_SESSION_SECRET;
-    if (!secret || !token) return false;
+    if (!secret || !token) return null;
 
     const [payload, signature] = token.split(".");
-    if (!payload || !signature) return false;
+    if (!payload || !signature) return null;
 
     const expected = createHmac("sha256", secret)
       .update(payload)
@@ -19,38 +23,43 @@ function verifyAccess(token?: string) {
     const b = Buffer.from(expected);
 
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      return false;
+      return null;
     }
 
     const data = JSON.parse(
       Buffer.from(payload, "base64url").toString()
     );
 
-    return typeof data.expires === "number" &&
-      data.expires > Date.now();
+    if (
+      typeof data.expires !== "number" ||
+      data.expires <= Date.now() ||
+      typeof data.sessionId !== "string"
+    ) return null;
+
+    return data.sessionId as string;
   } catch {
-    return false;
+    return null;
   }
 }
 
 export async function POST(req: Request) {
   try {
     const cookie = req.headers.get("cookie") || "";
-    const token = cookie
-      .split(";")
+    const token = cookie.split(";")
       .map((item) => item.trim())
       .find((item) => item.startsWith("vyro_access="))
       ?.slice("vyro_access=".length);
 
-    if (!verifyAccess(token)) {
+    const sessionId = getSession(token);
+
+    if (!sessionId) {
       return NextResponse.json(
         { error: "Please activate your access key first." },
         { status: 401 }
       );
     }
 
-    const body = await req.json();
-    const { contentType, size } = body;
+    const { contentType, size } = await req.json();
 
     const allowedTypes = [
       "video/mp4",
@@ -91,6 +100,22 @@ export async function POST(req: Request) {
       throw error || new Error("Upload URL creation failed.");
     }
 
+    const { error: jobError } = await adminDb()
+      .from("enhancement_jobs")
+      .insert({
+        session_id: sessionId,
+        upload_path: path,
+        status: "uploaded",
+      });
+
+    if (jobError) {
+      await adminDb()
+        .storage
+        .from("vyro-videos")
+        .remove([path]);
+      throw jobError;
+    }
+
     return NextResponse.json({
       path,
       token: data.token,
@@ -101,4 +126,4 @@ export async function POST(req: Request) {
       { status: 500 }
     );
   }
-      }
+}
