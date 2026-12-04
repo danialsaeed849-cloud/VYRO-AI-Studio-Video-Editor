@@ -1,4 +1,5 @@
 
+
 {
   "name": "vyro-ai-studio",
   "version": "1.0.0",
@@ -6,7 +7,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node .next/standalone/server.js",
     "lint": "next lint"
   },
   "dependencies": {
@@ -26,5 +27,3 @@
     "typescript": "^5.8.2"
   }
 }
-
-  
