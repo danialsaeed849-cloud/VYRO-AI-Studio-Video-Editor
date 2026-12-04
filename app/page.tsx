@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createClient } from "@supabase/supabase-js";
 
 type Settings = {
   whatsapp_url: string;
@@ -11,7 +12,7 @@ type Settings = {
   popup_delay: number;
 };
 
-const defaultSettings: Settings = {
+const defaults: Settings = {
   whatsapp_url: "",
   popup_enabled: false,
   popup_title: "Need help?",
@@ -25,22 +26,27 @@ export default function Home() {
   const [accessKey, setAccessKey] = useState("");
   const [unlocked, setUnlocked] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [processing, setProcessing] = useState(false);
   const [message, setMessage] = useState("");
-  const [settings, setSettings] = useState<Settings>(defaultSettings);
+  const [progress, setProgress] = useState("");
+  const [resultUrl, setResultUrl] = useState("");
+  const [resolution, setResolution] = useState("1080p");
+  const [fps, setFps] = useState("30");
+  const [settings, setSettings] = useState<Settings>(defaults);
   const [showPopup, setShowPopup] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     fetch("/api/activate")
-      .then((res) => res.json())
-      .then((data) => setUnlocked(Boolean(data.active)))
+      .then((r) => r.json())
+      .then((d) => setUnlocked(Boolean(d.active)))
       .catch(() => setUnlocked(false));
 
     fetch("/api/admin/settings")
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.settings) {
-          setSettings({ ...defaultSettings, ...data.settings });
+      .then((r) => r.json())
+      .then((d) => {
+        if (d.settings) {
+          setSettings({ ...defaults, ...d.settings });
         }
       })
       .catch(() => {});
@@ -54,15 +60,16 @@ export default function Home() {
 
     const url = URL.createObjectURL(file);
     setVideoUrl(url);
-
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
   useEffect(() => {
     if (!settings.popup_enabled || !settings.whatsapp_url) return;
 
-    const delay = Math.max(0, settings.popup_delay) * 1000;
-    const timer = window.setTimeout(() => setShowPopup(true), delay);
+    const timer = window.setTimeout(
+      () => setShowPopup(true),
+      Math.max(0, settings.popup_delay) * 1000
+    );
 
     return () => window.clearTimeout(timer);
   }, [settings]);
@@ -86,15 +93,14 @@ export default function Home() {
       const data = await res.json();
 
       if (!res.ok) {
-        setMessage(data.error || "Activation failed.");
-        return;
+        throw new Error(data.error || "Activation failed.");
       }
 
       setUnlocked(true);
       setAccessKey("");
       setMessage("Activation successful!");
-    } catch {
-      setMessage("Connection error. Please try again.");
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Activation failed.");
     } finally {
       setLoading(false);
     }
@@ -102,14 +108,151 @@ export default function Home() {
 
   function selectFile(event: React.ChangeEvent<HTMLInputElement>) {
     const selected = event.target.files?.[0];
+    if (!selected) return;
 
-    if (selected && !selected.type.startsWith("video/")) {
-      setMessage("Please select a video file.");
+    const allowed = ["video/mp4", "video/quicktime", "video/webm"];
+
+    if (!allowed.includes(selected.type)) {
+      setMessage("Please select an MP4, MOV or WEBM video.");
       return;
     }
 
-    setFile(selected || null);
+    if (selected.size > 50 * 1024 * 1024) {
+      setMessage("Maximum video size is 50 MB.");
+      return;
+    }
+
+    setFile(selected);
+    setResultUrl("");
+    setProgress("");
     setMessage("");
+  }
+
+  async function enhanceVideo() {
+    if (!file) {
+      setMessage("Please upload a video first.");
+      return;
+    }
+
+    setProcessing(true);
+    setMessage("");
+    setResultUrl("");
+    setProgress("Preparing secure upload...");
+
+    try {
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+      if (!supabaseUrl || !supabaseKey) {
+        throw new Error("Supabase public key is not configured.");
+      }
+
+      const supabase = createClient(supabaseUrl, supabaseKey);
+
+      const uploadResponse = await fetch("/api/upload-url", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contentType: file.type,
+          size: file.size,
+        }),
+      });
+
+      const uploadData = await uploadResponse.json();
+
+      if (!uploadResponse.ok) {
+        throw new Error(uploadData.error || "Upload preparation failed.");
+      }
+
+      setProgress("Uploading video...");
+
+      const { error: uploadError } = await supabase.storage
+        .from("vyro-videos")
+        .uploadToSignedUrl(
+          uploadData.path,
+          uploadData.token,
+          file,
+          { contentType: file.type }
+        );
+
+      if (uploadError) throw new Error(uploadError.message);
+
+      setProgress("Starting Topaz AI enhancement...");
+
+      const startResponse = await fetch("/api/enhance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          path: uploadData.path,
+          resolution,
+          fps: Number(fps),
+        }),
+      });
+
+      const startData = await startResponse.json();
+
+      if (!startResponse.ok) {
+        throw new Error(startData.error || "Could not start AI processing.");
+      }
+
+      if (!startData.id) {
+        throw new Error("AI service did not return a processing ID.");
+      }
+
+      setProgress("AI is enhancing your video. Please wait...");
+
+      let completed = false;
+
+      for (let attempt = 0; attempt < 120; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+
+        const statusResponse = await fetch("/api/enhance/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: startData.id }),
+        });
+
+        const statusData = await statusResponse.json();
+
+        if (!statusResponse.ok) {
+          throw new Error(statusData.error || "Status check failed.");
+        }
+
+        if (statusData.status === "succeeded") {
+          const output = statusData.output;
+          const url = Array.isArray(output) ? output[0] : output;
+
+          if (typeof url !== "string") {
+            throw new Error("Enhanced video link was not returned.");
+          }
+
+          setResultUrl(url);
+          setProgress("Enhancement completed!");
+          completed = true;
+          break;
+        }
+
+        if (
+          statusData.status === "failed" ||
+          statusData.status === "canceled"
+        ) {
+          throw new Error(statusData.error || "AI processing failed.");
+        }
+
+        setProgress(
+          `AI processing: ${statusData.status || "in progress"}...`
+        );
+      }
+
+      if (!completed) {
+        throw new Error("Processing is taking longer. Please check again later.");
+      }
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : "Enhancement failed.");
+      setProgress("");
+    } finally {
+      setProcessing(false);
+    }
   }
 
   return (
@@ -119,25 +262,24 @@ export default function Home() {
         body {
           margin: 0;
           background: #080b14;
-          color: #fff;
+          color: white;
           font-family: Arial, sans-serif;
         }
         .studio {
           min-height: 100vh;
           padding: 28px 16px 50px;
-          background:
-            radial-gradient(ellipse at top, #172044 0%, #080b14 55%);
+          background: radial-gradient(ellipse at top, #172044, #080b14 60%);
         }
         .container { max-width: 900px; margin: auto; }
         .top {
           display: flex;
-          align-items: center;
           justify-content: space-between;
+          align-items: center;
           gap: 12px;
-          margin-bottom: 45px;
+          margin-bottom: 40px;
         }
-        .brand { font-size: 25px; font-weight: 800; letter-spacing: 1px; }
-        .brand span { color: #8b7cff; }
+        .brand { font-size: 24px; font-weight: 800; }
+        .brand span, .hero h1 span { color: #9184ff; }
         .status {
           font-size: 12px;
           padding: 8px 12px;
@@ -147,19 +289,21 @@ export default function Home() {
         }
         .hero { text-align: center; margin-bottom: 30px; }
         .hero h1 { font-size: clamp(30px, 6vw, 48px); margin: 0 0 12px; }
-        .hero h1 span { color: #9184ff; }
-        .hero p { color: #aab2c8; line-height: 1.6; }
+        .hero p, .muted {
+          color: #aab2c8;
+          line-height: 1.6;
+          font-size: 14px;
+        }
         .panel {
           max-width: 680px;
           margin: auto;
           padding: 25px;
           border: 1px solid #28314b;
           border-radius: 20px;
-          background: rgba(18, 24, 42, .92);
+          background: rgba(18, 24, 42, .94);
           box-shadow: 0 20px 60px #0005;
         }
         .panel h2 { margin-top: 0; font-size: 21px; }
-        .muted { color: #aab2c8; font-size: 14px; line-height: 1.6; }
         .field {
           width: 100%;
           padding: 14px;
@@ -169,7 +313,6 @@ export default function Home() {
           border: 1px solid #39435f;
           border-radius: 10px;
           font-size: 15px;
-          outline: none;
         }
         .btn {
           width: 100%;
@@ -181,9 +324,11 @@ export default function Home() {
           font-size: 15px;
           font-weight: 700;
           cursor: pointer;
+          margin-top: 10px;
         }
         .btn:disabled { opacity: .6; cursor: wait; }
-        .message { color: #b9afff; font-size: 14px; margin-top: 12px; }
+        .message { color: #ffb5b5; font-size: 14px; margin-top: 12px; }
+        .progress { color: #b9afff; font-size: 14px; margin-top: 15px; }
         .upload {
           padding: 30px 15px;
           border: 2px dashed #505b83;
@@ -199,7 +344,7 @@ export default function Home() {
           width: 100%;
           max-height: 420px;
           border-radius: 12px;
-          background: #000;
+          background: black;
           margin: 15px 0;
         }
         .download {
@@ -212,7 +357,12 @@ export default function Home() {
           color: #c8c0ff;
           margin-top: 12px;
         }
-        .footer { text-align: center; color: #737e9b; font-size: 12px; margin-top: 40px; }
+        .footer {
+          text-align: center;
+          color: #737e9b;
+          font-size: 12px;
+          margin-top: 40px;
+        }
         .popup {
           position: fixed;
           right: 18px;
@@ -235,7 +385,6 @@ export default function Home() {
           color: white;
           border: 0;
           font-size: 22px;
-          cursor: pointer;
         }
         .whatsapp {
           display: block;
@@ -249,7 +398,6 @@ export default function Home() {
         }
         @media(max-width: 500px) {
           .studio { padding: 20px 12px 35px; }
-          .top { margin-bottom: 35px; }
           .brand { font-size: 20px; }
           .panel { padding: 19px; }
         }
@@ -264,11 +412,8 @@ export default function Home() {
         </header>
 
         <section className="hero">
-          <h1>AI Video <span>Studio</span></h1>
-          <p>
-            Your creative video workspace.
-            Upload and preview your original videos.
-          </p>
+          <h1>AI Video <span>Enhancer</span></h1>
+          <p>Upload your video and enhance it with Topaz AI.</p>
         </section>
 
         <section className="panel">
@@ -278,7 +423,6 @@ export default function Home() {
               <p className="muted">
                 Enter your access key to open the video studio.
               </p>
-
               <input
                 className="field"
                 type="text"
@@ -286,42 +430,33 @@ export default function Home() {
                 value={accessKey}
                 onChange={(e) => setAccessKey(e.target.value)}
               />
-
               <button className="btn" onClick={activate} disabled={loading}>
                 {loading ? "Activating..." : "Activate Access"}
               </button>
-
-              {message && <p className="message">{message}</p>}
             </>
           ) : (
             <>
-              <h2>Your Video Workspace</h2>
+              <h2>AI Video Enhancement</h2>
               <p className="muted">
-                Select a video from your device to preview it.
+                MP4, MOV or WEBM. Maximum upload size: 50 MB.
               </p>
 
               <input
                 ref={inputRef}
                 type="file"
-                accept="video/*"
+                accept="video/mp4,video/quicktime,video/webm"
                 hidden
                 onChange={selectFile}
               />
 
-              <div
-                className="upload"
-                onClick={() => inputRef.current?.click()}
-              >
+              <div className="upload" onClick={() => inputRef.current?.click()}>
                 <strong>＋ Upload Your Video</strong>
                 <small>Tap here to select a video file</small>
               </div>
 
               {file && videoUrl && (
                 <>
-                  <p className="muted">
-                    Selected: {file.name}
-                  </p>
-
+                  <p className="muted">Selected: {file.name}</p>
                   <video
                     className="video"
                     src={videoUrl}
@@ -329,19 +464,67 @@ export default function Home() {
                     playsInline
                   />
 
-                  <a
-                    className="download"
-                    href={videoUrl}
-                    download={file.name}
+                  <label className="muted">Output Resolution</label>
+                  <select
+                    className="field"
+                    value={resolution}
+                    onChange={(e) => setResolution(e.target.value)}
+                    disabled={processing}
                   >
-                    Download Original Video
-                  </a>
+                    <option value="720p">720p HD</option>
+                    <option value="1080p">1080p Full HD</option>
+                    <option value="4k">4K Ultra HD</option>
+                  </select>
+
+                  <label className="muted">Frame Rate</label>
+                  <select
+                    className="field"
+                    value={fps}
+                    onChange={(e) => setFps(e.target.value)}
+                    disabled={processing}
+                  >
+                    <option value="24">24 FPS</option>
+                    <option value="25">25 FPS</option>
+                    <option value="30">30 FPS</option>
+                    <option value="50">50 FPS</option>
+                    <option value="60">60 FPS</option>
+                  </select>
+
+                  <button
+                    className="btn"
+                    onClick={enhanceVideo}
+                    disabled={processing}
+                  >
+                    {processing ? "Enhancing..." : "Start AI Enhancement"}
+                  </button>
                 </>
               )}
 
-              {message && <p className="message">{message}</p>}
+              {progress && <p className="progress">{progress}</p>}
+
+              {resultUrl && (
+                <>
+                  <h2>Enhanced Video Ready!</h2>
+                  <video
+                    className="video"
+                    src={resultUrl}
+                    controls
+                    playsInline
+                  />
+                  <a
+                    className="download"
+                    href={resultUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Download Enhanced Video
+                  </a>
+                </>
+              )}
             </>
           )}
+
+          {message && <p className="message">{message}</p>}
         </section>
 
         <div className="footer">
@@ -358,10 +541,8 @@ export default function Home() {
           >
             ×
           </button>
-
           <h3>{settings.popup_title}</h3>
           <p>{settings.popup_message}</p>
-
           <a
             className="whatsapp"
             href={settings.whatsapp_url}
@@ -374,5 +555,4 @@ export default function Home() {
       )}
     </main>
   );
-      }
-                
+}
