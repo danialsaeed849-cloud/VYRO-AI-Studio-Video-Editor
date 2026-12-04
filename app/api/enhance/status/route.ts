@@ -1,16 +1,21 @@
 
+
 import { NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "crypto";
+import {
+  createHmac,
+  timingSafeEqual,
+} from "crypto";
+import { adminDb } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 
-function verifyAccess(token?: string) {
+function getSession(token?: string) {
   try {
     const secret = process.env.ADMIN_SESSION_SECRET;
-    if (!secret || !token) return false;
+    if (!secret || !token) return null;
 
     const [payload, signature] = token.split(".");
-    if (!payload || !signature) return false;
+    if (!payload || !signature) return null;
 
     const expected = createHmac("sha256", secret)
       .update(payload)
@@ -20,30 +25,36 @@ function verifyAccess(token?: string) {
     const b = Buffer.from(expected);
 
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      return false;
+      return null;
     }
 
     const data = JSON.parse(
       Buffer.from(payload, "base64url").toString()
     );
 
-    return typeof data.expires === "number" &&
-      data.expires > Date.now();
+    if (
+      typeof data.expires !== "number" ||
+      data.expires <= Date.now() ||
+      typeof data.sessionId !== "string"
+    ) return null;
+
+    return data.sessionId as string;
   } catch {
-    return false;
+    return null;
   }
 }
 
 export async function POST(req: Request) {
   try {
     const cookie = req.headers.get("cookie") || "";
-    const token = cookie
-      .split(";")
+    const token = cookie.split(";")
       .map((item) => item.trim())
       .find((item) => item.startsWith("vyro_access="))
       ?.slice("vyro_access=".length);
 
-    if (!verifyAccess(token)) {
+    const sessionId = getSession(token);
+
+    if (!sessionId) {
       return NextResponse.json(
         { error: "Please activate your access key." },
         { status: 401 }
@@ -71,6 +82,24 @@ export async function POST(req: Request) {
       );
     }
 
+    const db = adminDb();
+
+    const { data: job, error: jobError } = await db
+      .from("enhancement_jobs")
+      .select("id")
+      .eq("prediction_id", id)
+      .eq("session_id", sessionId)
+      .maybeSingle();
+
+    if (jobError) throw jobError;
+
+    if (!job) {
+      return NextResponse.json(
+        { error: "This video does not belong to your session." },
+        { status: 403 }
+      );
+    }
+
     const response = await fetch(
       `https://api.replicate.com/v1/predictions/${encodeURIComponent(id)}`,
       {
@@ -91,9 +120,22 @@ export async function POST(req: Request) {
       );
     }
 
+    const status = result.status || "processing";
+
+    const { error: updateError } = await db
+      .from("enhancement_jobs")
+      .update({
+        status,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", job.id)
+      .eq("session_id", sessionId);
+
+    if (updateError) throw updateError;
+
     return NextResponse.json({
       id: result.id,
-      status: result.status,
+      status,
       output: result.output ?? null,
       error: result.error ?? null,
     });
