@@ -16,6 +16,12 @@ export default function Home() {
   useEffect(() => {
     fetch("/api/admin/settings").then(r => r.ok ? r.json() : null).then(d => d && setSettings(d.settings)).catch(() => {});
   }, []);
+useEffect(() => {
+  fetch("/api/activate")
+    .then((r) => r.json())
+    .then((data) => setUnlocked(Boolean(data.active)))
+    .catch(() => {});
+}, []);
   useEffect(() => {
     if (file) {
       const url = URL.createObjectURL(file);
