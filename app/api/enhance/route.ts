@@ -1,17 +1,20 @@
 
 import { NextResponse } from "next/server";
-import { createHmac, timingSafeEqual } from "crypto";
+import {
+  createHmac,
+  timingSafeEqual,
+} from "crypto";
 import { adminDb } from "@/lib/supabase";
 
 export const runtime = "nodejs";
 
-function verifyAccess(token?: string) {
+function getSession(token?: string) {
   try {
     const secret = process.env.ADMIN_SESSION_SECRET;
-    if (!secret || !token) return false;
+    if (!secret || !token) return null;
 
     const [payload, signature] = token.split(".");
-    if (!payload || !signature) return false;
+    if (!payload || !signature) return null;
 
     const expected = createHmac("sha256", secret)
       .update(payload)
@@ -21,17 +24,22 @@ function verifyAccess(token?: string) {
     const b = Buffer.from(expected);
 
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
-      return false;
+      return null;
     }
 
     const data = JSON.parse(
       Buffer.from(payload, "base64url").toString()
     );
 
-    return typeof data.expires === "number" &&
-      data.expires > Date.now();
+    if (
+      typeof data.expires !== "number" ||
+      data.expires <= Date.now() ||
+      typeof data.sessionId !== "string"
+    ) return null;
+
+    return data.sessionId as string;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -43,7 +51,9 @@ export async function POST(req: Request) {
       .find((item) => item.startsWith("vyro_access="))
       ?.slice("vyro_access=".length);
 
-    if (!verifyAccess(token)) {
+    const sessionId = getSession(token);
+
+    if (!sessionId) {
       return NextResponse.json(
         { error: "Please activate your access key." },
         { status: 401 }
@@ -63,11 +73,36 @@ export async function POST(req: Request) {
 
     if (
       typeof path !== "string" ||
-      !/^[0-9a-f-]+\.(mp4|mov|webm)$/i.test(path)
+      !/^[0-9a-f-]{36}\.(mp4|mov|webm)$/i.test(path)
     ) {
       return NextResponse.json(
         { error: "Invalid video file." },
         { status: 400 }
+      );
+    }
+
+    const db = adminDb();
+
+    const { data: job, error: jobError } = await db
+      .from("enhancement_jobs")
+      .select("id, prediction_id, status")
+      .eq("upload_path", path)
+      .eq("session_id", sessionId)
+      .maybeSingle();
+
+    if (jobError) throw jobError;
+
+    if (!job) {
+      return NextResponse.json(
+        { error: "This video does not belong to your session." },
+        { status: 403 }
+      );
+    }
+
+    if (job.prediction_id) {
+      return NextResponse.json(
+        { error: "Enhancement has already been started for this video." },
+        { status: 409 }
       );
     }
 
@@ -81,12 +116,12 @@ export async function POST(req: Request) {
         ? Number(fps)
         : 30;
 
-    const { data: signed, error } = await adminDb()
+    const { data: signed, error: signedError } = await db
       .storage
       .from("vyro-videos")
       .createSignedUrl(path, 3600);
 
-    if (error || !signed?.signedUrl) {
+    if (signedError || !signed?.signedUrl) {
       return NextResponse.json(
         { error: "Could not access uploaded video." },
         { status: 400 }
@@ -120,6 +155,32 @@ export async function POST(req: Request) {
       );
     }
 
+    if (!result.id) {
+      throw new Error("AI service did not return a prediction ID.");
+    }
+
+    const { data: updated, error: updateError } = await db
+      .from("enhancement_jobs")
+      .update({
+        prediction_id: result.id,
+        status: result.status || "starting",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", job.id)
+      .eq("session_id", sessionId)
+      .is("prediction_id", null)
+      .select("id")
+      .maybeSingle();
+
+    if (updateError) throw updateError;
+
+    if (!updated) {
+      return NextResponse.json(
+        { error: "This enhancement was already started." },
+        { status: 409 }
+      );
+    }
+
     return NextResponse.json({
       id: result.id,
       status: result.status,
@@ -131,4 +192,4 @@ export async function POST(req: Request) {
       { status: 500 }
     );
   }
-      }
+}
